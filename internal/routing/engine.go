@@ -22,7 +22,11 @@ const (
 
 // Config is the JSON "routing" object.
 type Config struct {
+	// GeoIPFile is the path to `geoip.dat` (v2ray/xray geodata format).
+	// Can be a filename (resolved relative to the working directory) or an absolute path.
 	GeoIPFile      string `json:"geoipFile"`
+	// GeoSiteFile is the path to `geosite.dat` (v2ray/xray geodata format).
+	// Can be a filename (resolved relative to the working directory) or an absolute path.
 	GeoSiteFile    string `json:"geositeFile"`
 	DomainStrategy string `json:"domainStrategy"` // AsIs (default), IpIfNonMatch, IpOnDemand
 	Rules          []Rule `json:"rules"`
@@ -34,6 +38,7 @@ type Rule struct {
 	Domain   []string `json:"domain"`
 	IP       []string `json:"ip"`
 	Network  []string `json:"network"` // "tcp", "udp"; empty = both
+	Protocol []string `json:"protocol"` // currently: ["bittorrent"] (TCP sniffing on client)
 	Outbound string   `json:"outbound"`
 }
 
@@ -61,6 +66,8 @@ type compiledRule struct {
 	domainOr      []strmatcher.IndexMatcher
 	hasIP         bool
 	ipPreds       []func(netip.Addr) bool
+	hasProtocol   bool
+	protocolAny   map[string]struct{}
 	allowTCP      bool
 	allowUDP      bool
 	out           Outbound
@@ -165,8 +172,34 @@ func (e *Engine) compileRule(r *Rule) (compiledRule, error) {
 			return compiledRule{}, err
 		}
 	}
+	if len(r.Protocol) > 0 {
+		if err := compileProtocolList(r.Protocol, &cr); err != nil {
+			return compiledRule{}, err
+		}
+	}
 
 	return cr, nil
+}
+
+func compileProtocolList(specs []string, cr *compiledRule) error {
+	m := make(map[string]struct{})
+	for _, raw := range specs {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" {
+			continue
+		}
+		switch s {
+		case "bittorrent":
+			m[s] = struct{}{}
+		default:
+			return fmt.Errorf("unknown protocol %q (supported: bittorrent)", raw)
+		}
+	}
+	if len(m) > 0 {
+		cr.hasProtocol = true
+		cr.protocolAny = m
+	}
+	return nil
 }
 
 func (e *Engine) compileDomainList(specs []string, cr *compiledRule) error {
@@ -404,6 +437,17 @@ func (cr *compiledRule) ipMatchesAny(addrs []netip.Addr) bool {
 	return false
 }
 
+func (cr *compiledRule) protocolMatches(proto string) bool {
+	if !cr.hasProtocol {
+		return true
+	}
+	if proto == "" {
+		return false
+	}
+	_, ok := cr.protocolAny[strings.ToLower(proto)]
+	return ok
+}
+
 func resolveAddrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		a, ok := geodata.StdIPToAddr(ip)
@@ -428,6 +472,11 @@ func resolveAddrs(ctx context.Context, host string) ([]netip.Addr, error) {
 
 // Match picks an outbound for a SOCKS target host (hostname or IP string) and network ("tcp"|"udp").
 func (e *Engine) Match(ctx context.Context, host, network string) (Outbound, error) {
+	return e.MatchProtocol(ctx, host, network, "")
+}
+
+// MatchProtocol is like Match, but can additionally match rules with "protocol" conditions.
+func (e *Engine) MatchProtocol(ctx context.Context, host, network, protocol string) (Outbound, error) {
 	if e == nil {
 		return Proxy, nil
 	}
@@ -442,6 +491,9 @@ func (e *Engine) Match(ctx context.Context, host, network string) (Outbound, err
 
 	tryRule := func(r compiledRule, ips []netip.Addr, domOnly, ipPhase bool) bool {
 		if !r.matchesNetwork(network) {
+			return false
+		}
+		if !r.protocolMatches(protocol) {
 			return false
 		}
 		if domOnly && !r.hasDomain {

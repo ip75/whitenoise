@@ -4,6 +4,47 @@
   "serverAddr": "127.0.0.1:8443",
   "transport": "tcp",
   "timeout": 30,
+  "bufferSize": 32768,
   "verbose": true,
-  "pskKey": "b53f73f16701d66202f1961a8f54fae20bdf6cf9fd53ba2d541f11464fa61c9c"
+  "pskKey": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "routing": {
+    "geoipFile": "geoip.dat",
+    "geositeFile": "geosite.dat",
+    "domainStrategy": "AsIs",
+    "final": "proxy",
+    "rules": [
+      {
+        "ip": ["::1/128", "::/0", "10.108.0.0/16"],
+        "outbound": "block"
+      },
+      {
+        "ip": ["geoip:private"],
+        "outbound": "direct"
+      },
+      {
+        "domain": [
+          "geosite:category-ads-all"
+        ],
+        "outbound": "block"
+      },
+      {
+        "ip": [
+          "geoip:ru",
+          "geoip:cn",
+          "geoip:by"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "domain": [
+          "geosite:cn",
+          "geosite:category-ru",
+          "geosite:reddit",
+          "regexp:^.*\\.by$",
+          "regexp:^.*\\.бел$"
+        ],
+        "outbound": "direct"
+      }
+    ]
+  }
 }

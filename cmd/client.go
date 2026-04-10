@@ -35,6 +35,7 @@ func (c *clientCmd) Run() error {
 	keyHex := strings.TrimSpace(c.Key)
 	transport := c.Transport
 	timeout := c.Timeout
+	bufferSize := 0
 	verbose := c.Verbose
 	var routeCfg *routing.Config
 
@@ -43,7 +44,7 @@ func (c *clientCmd) Run() error {
 		if err != nil {
 			return err
 		}
-		f, err := appconfig.ParseFile(data)
+		f, err := appconfig.ParseConfig(data)
 		if err != nil {
 			return fmt.Errorf("config: %w", err)
 		}
@@ -52,7 +53,7 @@ func (c *clientCmd) Run() error {
 		if f.ServerAddrOrDefault() != "" {
 			server = f.ServerAddrOrDefault()
 		}
-		if f.PskKey != "" && f.PskKey != "REPLACE_WITH_64_HEX_CHARS" {
+		if f.PskKey != "" {
 			keyHex = f.PskKey
 		}
 		if f.Transport != "" {
@@ -61,6 +62,7 @@ func (c *clientCmd) Run() error {
 		if f.Timeout > 0 {
 			timeout = f.TimeoutOrDefault()
 		}
+		bufferSize = f.BufferSize
 		if f.Verbose {
 			verbose = true
 		}
@@ -77,7 +79,7 @@ func (c *clientCmd) Run() error {
 		}
 	}
 
-	if keyHex == "" || keyHex == "REPLACE_WITH_64_HEX_CHARS" {
+	if keyHex == "" {
 		return fmt.Errorf("PSK is required (CLI or config pskKey)")
 	}
 	if server == "" {
@@ -108,6 +110,7 @@ func (c *clientCmd) Run() error {
 		ServerAddr:     server,
 		Key:            key,
 		TimeoutSeconds: timeout,
+		BufferSize:     bufferSize,
 		Routing:        eng,
 	}
 

@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ type ClientConfig struct {
 	ServerAddr     string
 	Key            []byte
 	TimeoutSeconds int
+	BufferSize     int
 	Routing        *routing.Engine
 }
 
@@ -31,6 +33,13 @@ type Client struct {
 
 func NewClient(cfg ClientConfig) *Client {
 	return &Client{cfg: cfg}
+}
+
+func (c *Client) bufferSize() int {
+	if c.cfg.BufferSize <= 0 {
+		return 32 * 1024
+	}
+	return c.cfg.BufferSize
 }
 
 // Run starts the local SOCKS5 listener and blocks until ctx is cancelled.
@@ -78,6 +87,12 @@ func (c *Client) serveSocks5Conn(ctx context.Context, local net.Conn, timeout ti
 
 // ForwardSocks5Target completes SOCKS5 for an already-parsed CONNECT target ("host:port").
 func (c *Client) ForwardSocks5Target(ctx context.Context, local net.Conn, target string, timeout time.Duration) {
+	// Data flow (TCP CONNECT):
+	// 1) SOCKS5 client -> local SOCKS listener (this process).
+	// 2) We pick outbound per client-side routing policy (block/direct/proxy).
+	// 3a) block  -> return SOCKS5 error.
+	// 3b) direct -> local <-> target (plain TCP).
+	// 3c) proxy  -> local <-> encrypted tunnel <-> remote whitenoise server <-> target.
 	host, _, err := net.SplitHostPort(target)
 	if err != nil {
 		replyErr(local, socks5ReplyFailed)
@@ -85,8 +100,14 @@ func (c *Client) ForwardSocks5Target(ctx context.Context, local net.Conn, target
 		return
 	}
 
+	br := bufio.NewReaderSize(local, 4096)
+	proto := sniffProtocolTCP(br, timeout)
+
+	// c.cfg.Routing is CLIENT routing config only.
+	// If nil, the client has no local rules and defaults to proxy path.
+	// This is not related to server-side configuration.
 	if c.cfg.Routing != nil {
-		out, rerr := c.cfg.Routing.Match(ctx, host, "tcp")
+		out, rerr := c.cfg.Routing.MatchProtocol(ctx, host, "tcp", proto)
 		if rerr != nil {
 			slog.Warn("routing", "target", target, "err", rerr)
 			replyErr(local, socks5ReplyFailed)
@@ -106,17 +127,21 @@ func (c *Client) ForwardSocks5Target(ctx context.Context, local net.Conn, target
 			}
 			defer remote.Close()
 			replyOK(local)
-			slog.Info("direct", "target", target)
+			slog.Info("direct", "target", target, "protocol", proto)
 			_ = local.SetDeadline(time.Time{})
 			_ = remote.SetDeadline(time.Time{})
+
+			src := io.Reader(br)
 			errc := make(chan error, 2)
-			go func() { errc <- pumpPlain(local, remote, timeout) }()
-			go func() { errc <- pumpPlain(remote, local, timeout) }()
+			go func() { errc <- c.pumpPlainFromReader(remote, src, timeout) }()
+			go func() { errc <- c.pumpPlain(remote, local, timeout) }()
 			<-errc
 			return
 		}
 	}
 
+	// Default path (no routing rules or rule resolved to proxy):
+	// client -> encrypted tunnel -> remote server -> target.
 	remote, err := net.DialTimeout("tcp", c.cfg.ServerAddr, timeout)
 	if err != nil {
 		replyErr(local, socks5ReplyFailed)
@@ -145,19 +170,82 @@ func (c *Client) ForwardSocks5Target(ctx context.Context, local net.Conn, target
 	}
 
 	replyOK(local)
-	slog.Info("tunnel", "target", target)
+	slog.Info("tunnel", "target", target, "protocol", proto)
 
 	_ = local.SetDeadline(time.Time{})
 	_ = remote.SetDeadline(time.Time{})
 
+	src := io.Reader(br)
 	errc := make(chan error, 2)
-	go func() { errc <- pumpEncrypt(fw, local, remote, timeout) }()
+	go func() { errc <- c.pumpEncryptFromReader(fw, src, remote, timeout) }()
 	go func() { errc <- pumpDecrypt(local, fr, remote, timeout) }()
 	<-errc
 }
 
-func pumpPlain(dst, src net.Conn, timeout time.Duration) error {
-	buf := make([]byte, 32*1024)
+// pumpEncryptFromReader forwards plaintext bytes from src to the encrypted frame writer.
+// Used when we already have buffered bytes in src (bufio.Reader after protocol sniffing).
+func (c *Client) pumpEncryptFromReader(fw *frame.Writer, src io.Reader, dst net.Conn, timeout time.Duration) error {
+	buf := make([]byte, c.bufferSize())
+	for {
+		_ = dst.SetWriteDeadline(time.Now().Add(timeout))
+		n, err := src.Read(buf)
+		if n > 0 {
+			if werr := fw.WriteMsg(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+// pumpPlainFromReader forwards plaintext bytes src -> dst.
+// Variant for generic io.Reader source to preserve pre-buffered data.
+func (c *Client) pumpPlainFromReader(dst net.Conn, src io.Reader, timeout time.Duration) error {
+	buf := make([]byte, c.bufferSize())
+	for {
+		_ = dst.SetWriteDeadline(time.Now().Add(timeout))
+		n, err := src.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func sniffProtocolTCP(br *bufio.Reader, timeout time.Duration) string {
+	// Minimal BitTorrent TCP handshake sniff:
+	// [pstrlen=19]["BitTorrent protocol"][8 reserved][20 infohash][20 peerid]
+	const pfx = "BitTorrent protocol"
+
+	_ = timeout
+	b, err := br.Peek(20)
+	if err != nil || len(b) < 20 {
+		return ""
+	}
+	if b[0] != 19 {
+		return ""
+	}
+	if !bytes.Equal(b[1:20], []byte(pfx)) {
+		return ""
+	}
+	return "bittorrent"
+}
+
+// pumpPlain forwards plaintext bytes between two net.Conns: src -> dst.
+func (c *Client) pumpPlain(dst, src net.Conn, timeout time.Duration) error {
+	buf := make([]byte, c.bufferSize())
 	for {
 		_ = src.SetReadDeadline(time.Now().Add(timeout))
 		n, err := src.Read(buf)

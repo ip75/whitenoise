@@ -24,6 +24,7 @@ Main settings live in `config.json`:
 | `serverAddr` | Remote server address for the client |
 | `transport` | `tcp` or `udp` |
 | `timeout` | Timeout in seconds (number) |
+| `bufferSize` | Client TCP copy buffer size in bytes (default `32768`) |
 | `verbose` | `true` or `false` (or `1` / `0`) for debug logs |
 | `pskKey` | Shared key, exactly 64 hex characters |
 | `routing` | Optional client routing (see below) |
@@ -57,6 +58,7 @@ Each **rule**:
 - `domain` — string list: `geosite:TAG`, `ext:other.dat:TAG`, `regexp:…`, `domain:…`, `full:…`, `keyword:…`, plain substring (like Xray), plus `geosite:TAG@attr` for `@` attribute filters when present in the list data.
 - `ip` — string list: `geoip:XX`, `geoip:!XX`, `ext-ip:file.dat:TAG`, or a literal `1.2.3.0/24` / `::1/128`.
 - `network` — optional `["tcp"]`, `["udp"]`, or both (omit for both).
+- `protocol` — optional `["bittorrent"]` (**TCP only**, detected by sniffing BitTorrent handshake).
 - `outbound` — `proxy`, `direct`, or `block`.
 
 **Geo databases** (same family as [Xray-core](https://github.com/XTLS/Xray-core)), e.g. community builds:
@@ -67,6 +69,7 @@ Each **rule**:
 This repo reads `.dat` entries **sequentially** (like Xray’s streaming `find` in `infra/conf/router.go`): only the matching country/tag slice is unmarshalled, not the whole file into RAM. Domain matching reuses the **MPH matcher** from Xray (`internal/strmatcher`, MPL-2.0).
 
 **UDP:** `block` is honored; `direct` is not implemented yet (falls through to **proxy** and logs at debug).
+**Protocol matching:** currently only `bittorrent` is supported and only for **TCP**. If the client can't sniff a protocol, rules with `protocol` won't match.
 
 Example fragment:
 
@@ -93,7 +96,42 @@ go run ./cmd/whitenoize client --config config.json -v
 
 You can still pass `server`, `key`, and `-l` on the CLI **after** loading the file to override values from JSON.
 
-## Windows quick start (PowerShell)
+
+## Makefile
+
+If you have `make` and **`jq`** (for `config.json`):
+
+```bash
+make build
+make run-server
+make run-client
+make genkey
+make clean
+```
+
+## Direct CLI usage
+
+Server:
+
+```bash
+go run ./cmd/whitenoize server <64-hex-psk> --listen 0.0.0.0:8443 -T tcp -t 30 -v
+```
+
+Client (config file recommended):
+
+```bash
+go run ./cmd/whitenoize client --config config.json -v
+```
+
+Client (classic positional args, no routing unless `--config`):
+
+```bash
+go run ./cmd/whitenoize client 127.0.0.1:8443 <64-hex-psk> --listen 127.0.0.1:1080 -T tcp -t 30 -v
+```
+
+Switch `-T` to `udp` for UDP transport.
+
+## Windows quick start (PowerShell) (optional)
 
 Build binary:
 
@@ -128,37 +166,3 @@ Cleanup:
 ```powershell
 .\build.ps1 clean
 ```
-
-## Makefile (optional)
-
-If you have `make` and **`jq`** (for `config.json`):
-
-```bash
-make build
-make run-server
-make run-client
-make genkey
-make clean
-```
-
-## Direct CLI usage
-
-Server:
-
-```bash
-go run ./cmd/whitenoize server <64-hex-psk> --listen 0.0.0.0:8443 -T tcp -t 30 -v
-```
-
-Client (config file recommended):
-
-```bash
-go run ./cmd/whitenoize client --config config.json -v
-```
-
-Client (classic positional args, no routing unless `--config`):
-
-```bash
-go run ./cmd/whitenoize client 127.0.0.1:8443 <64-hex-psk> --listen 127.0.0.1:1080 -T tcp -t 30 -v
-```
-
-Switch `-T` to `udp` for UDP transport.
