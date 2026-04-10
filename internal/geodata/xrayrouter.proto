@@ -1,0 +1,41 @@
+// Wire-compatible subset of Xray app/router/config.proto for geoip.dat / geosite.dat entries.
+syntax = "proto3";
+
+package xray.app.router;
+
+option go_package = "github.com/ip75/whitenoise/internal/geodata;geodata";
+
+message CIDR {
+  bytes ip = 1;
+  uint32 prefix = 2;
+}
+
+message GeoIP {
+  string country_code = 1;
+  repeated CIDR cidr = 2;
+  bool reverse_match = 3;
+}
+
+// Enum value names differ from upstream (Domain vs message name clash); wire values match Xray.
+enum SiteDomain_Type {
+  Plain = 0;
+  Regex = 1;
+  RootDomain = 2;
+  Full = 3;
+}
+
+message DomainAttribute {
+  string key = 1;
+  string value = 2;
+}
+
+message SiteDomain {
+  SiteDomain_Type type = 1;
+  string value = 2;
+  repeated DomainAttribute attribute = 3;
+}
+
+message GeoSite {
+  string country_code = 1;
+  repeated SiteDomain domain = 2;
+}
