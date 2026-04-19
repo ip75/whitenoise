@@ -40,11 +40,7 @@ func (c *clientCmd) Run() error {
 	var routeCfg *routing.Config
 
 	if c.Config != "" {
-		data, err := os.ReadFile(c.Config)
-		if err != nil {
-			return err
-		}
-		f, err := appconfig.ParseConfig(data)
+		f, err := appconfig.LoadConfig(c.Config)
 		if err != nil {
 			return fmt.Errorf("config: %w", err)
 		}

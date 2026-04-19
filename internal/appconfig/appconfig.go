@@ -2,6 +2,7 @@ package appconfig
 
 import (
 	"encoding/json"
+	"os"
 
 	"github.com/ip75/whitenoise/internal/routing"
 )
@@ -38,6 +39,14 @@ type Config struct {
 
 	// Routing is optional client-side routing (Xray-style, simplified).
 	Routing *routing.Config `json:"routing"`
+}
+
+func LoadConfig(file string) (*Config, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfig(data)
 }
 
 // ParseConfig unmarshals JSON into Config.
