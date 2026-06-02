@@ -20,7 +20,7 @@ type clientCmd struct {
 	Listen    string `name:"listen" short:"l" optional:"" help:"Local SOCKS5 listen address."`
 	Server    string `arg:"" optional:"" help:"Remote proxy server (host:port); optional if set in config file."`
 	Key       string `arg:"" optional:"" help:"PSK as 64 hex chars; optional if set in config file."`
-	Transport string `short:"T" optional:"" enum:"tcp,udp," help:"Transport protocol: tcp or udp."`
+	Transport string `short:"T" optional:"" enum:"tcp,udp" default:"tcp" help:"Transport protocol: tcp or udp."`
 	Timeout   int    `short:"t" default:"0" help:"Read/write timeout per operation, seconds (0 = use config or default 30)."`
 	Verbose   bool   `short:"v" help:"Enable debug logging."`
 }
