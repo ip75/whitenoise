@@ -84,5 +84,6 @@ func (c *Config) TimeoutOrDefault() int {
 	if c.Timeout > 0 {
 		return c.Timeout
 	}
+
 	return 30
 }

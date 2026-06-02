@@ -24,7 +24,7 @@ const (
 type Config struct {
 	// GeoIPFile is the path to `geoip.dat` (v2ray/xray geodata format).
 	// Can be a filename (resolved relative to the working directory) or an absolute path.
-	GeoIPFile      string `json:"geoipFile"`
+	GeoIPFile string `json:"geoipFile"`
 	// GeoSiteFile is the path to `geosite.dat` (v2ray/xray geodata format).
 	// Can be a filename (resolved relative to the working directory) or an absolute path.
 	GeoSiteFile    string `json:"geositeFile"`
@@ -37,7 +37,7 @@ type Config struct {
 type Rule struct {
 	Domain   []string `json:"domain"`
 	IP       []string `json:"ip"`
-	Network  []string `json:"network"` // "tcp", "udp"; empty = both
+	Network  []string `json:"network"`  // "tcp", "udp"; empty = both
 	Protocol []string `json:"protocol"` // currently: ["bittorrent"] (TCP sniffing on client)
 	Outbound string   `json:"outbound"`
 }
@@ -62,15 +62,15 @@ const (
 )
 
 type compiledRule struct {
-	hasDomain     bool
-	domainOr      []strmatcher.IndexMatcher
-	hasIP         bool
-	ipPreds       []func(netip.Addr) bool
-	hasProtocol   bool
-	protocolAny   map[string]struct{}
-	allowTCP      bool
-	allowUDP      bool
-	out           Outbound
+	hasDomain   bool
+	domainOr    []strmatcher.IndexMatcher
+	hasIP       bool
+	ipPreds     []func(netip.Addr) bool
+	hasProtocol bool
+	protocolAny map[string]struct{}
+	allowTCP    bool
+	allowUDP    bool
+	out         Outbound
 }
 
 func parseOutbound(s string) (Outbound, error) {
@@ -543,9 +543,21 @@ func (e *Engine) MatchProtocol(ctx context.Context, host, network, protocol stri
 		}
 		return e.final, nil
 
-	default: // AsIs, IpOnDemand
+	case strategyIpOnDemand:
+		// IpOnDemand: always resolve to IP, even if no IP rules exist.
+		ips, err := resolveAddrs(ctx, host)
+		if err != nil {
+			return Proxy, err
+		}
+		for _, r := range e.rules {
+			if tryRule(r, ips, false, false) {
+				return r.out, nil
+			}
+		}
+		return e.final, nil
+
+	default: // AsIs
 		var ips []netip.Addr
-		var err error
 		needIP := false
 		for _, r := range e.rules {
 			if r.hasIP {
@@ -554,6 +566,7 @@ func (e *Engine) MatchProtocol(ctx context.Context, host, network, protocol stri
 			}
 		}
 		if needIP {
+			var err error
 			ips, err = resolveAddrs(ctx, host)
 			if err != nil {
 				return Proxy, err

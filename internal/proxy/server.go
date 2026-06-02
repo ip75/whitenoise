@@ -118,10 +118,12 @@ func pumpDecrypt(dst net.Conn, fr *frame.Reader, src net.Conn, timeout time.Dura
 		_ = src.SetReadDeadline(time.Now().Add(timeout))
 		data, err := fr.ReadMsg()
 		if err != nil {
+			slog.Error("read encrypted frame", "err", err)
 			return err
 		}
 		_ = dst.SetWriteDeadline(time.Now().Add(timeout))
 		if _, err := dst.Write(data); err != nil {
+			slog.Error("write to target", "err", err)
 			return err
 		}
 	}
@@ -136,6 +138,7 @@ func pumpEncrypt(fw *frame.Writer, src net.Conn, dst net.Conn, timeout time.Dura
 		if n > 0 {
 			_ = dst.SetWriteDeadline(time.Now().Add(timeout))
 			if werr := fw.WriteMsg(buf[:n]); werr != nil {
+				slog.Error("write encrypted frame", "err", werr)
 				return werr
 			}
 		}
@@ -143,6 +146,7 @@ func pumpEncrypt(fw *frame.Writer, src net.Conn, dst net.Conn, timeout time.Dura
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
+			slog.Error("read from target", "err", err)
 			return err
 		}
 	}

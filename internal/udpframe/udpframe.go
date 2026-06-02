@@ -18,10 +18,11 @@
 // addr_len == 0 means the datagram carries a reply (no target field needed).
 //
 // Like the TCP framing, every on-wire byte before the payload is either a
-// random nonce or AEAD-authenticated ciphertext.  There are no magic bytes.
+// random nonce or AEAD-authenticated ciphertext. There are no magic bytes.
 package udpframe
 
 import (
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -31,16 +32,31 @@ import (
 
 const (
 	NonceLen = chacha20poly1305.NonceSizeX // 24 bytes
-	Overhead = NonceLen + 16              // nonce + AEAD tag
-	MaxPad   = 255                        // keep datagrams reasonable
+	Overhead = NonceLen + 16               // nonce + AEAD tag
+	MaxPad   = 255                         // keep datagrams reasonable
 	// MaxPayload is the largest plaintext we will encrypt.
 	// Ethernet MTU 1500 − IP 20 − UDP 8 − our overhead = ~1436B, round down.
 	MaxPayload = 1400
 )
 
-// Seal encrypts payload with the given key and target address.
+// Cipher wraps a reusable XChaCha20-Poly1305 AEAD for UDP datagram encryption.
+// Create once per connection with NewCipher and reuse for all datagrams.
+type Cipher struct {
+	aead cipher.AEAD
+}
+
+// NewCipher creates a Cipher from a 32-byte key.
+func NewCipher(key []byte) (*Cipher, error) {
+	aead, err := chacha20poly1305.NewX(key)
+	if err != nil {
+		return nil, fmt.Errorf("create cipher: %w", err)
+	}
+	return &Cipher{aead: aead}, nil
+}
+
+// Seal encrypts payload with the given target address.
 // target is empty for reply datagrams (server → client direction).
-func Seal(key []byte, target string, payload []byte) ([]byte, error) {
+func (c *Cipher) Seal(target string, payload []byte) ([]byte, error) {
 	if len(target) > 254 {
 		return nil, fmt.Errorf("target address too long: %d bytes", len(target))
 	}
@@ -70,17 +86,12 @@ func Seal(key []byte, target string, payload []byte) ([]byte, error) {
 		}
 	}
 
-	aead, err := chacha20poly1305.NewX(key)
-	if err != nil {
-		return nil, fmt.Errorf("create cipher: %w", err)
-	}
-
 	nonce := make([]byte, NonceLen)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, fmt.Errorf("rand nonce: %w", err)
 	}
 
-	ct := aead.Seal(nil, nonce, plain, nil)
+	ct := c.aead.Seal(nil, nonce, plain, nil)
 
 	out := make([]byte, NonceLen+len(ct))
 	copy(out, nonce)
@@ -90,18 +101,13 @@ func Seal(key []byte, target string, payload []byte) ([]byte, error) {
 
 // Open decrypts a datagram and returns target address and payload.
 // target is empty for reply datagrams.
-func Open(key, datagram []byte) (target string, payload []byte, err error) {
-	aead, err := chacha20poly1305.NewX(key)
-	if err != nil {
-		return "", nil, fmt.Errorf("create cipher: %w", err)
-	}
-
-	minLen := NonceLen + aead.Overhead() + 3 // nonce + tag + addr_len + pad_len
+func (c *Cipher) Open(datagram []byte) (target string, payload []byte, err error) {
+	minLen := NonceLen + c.aead.Overhead() + 3 // nonce + tag + addr_len + pad_len
 	if len(datagram) < minLen {
 		return "", nil, fmt.Errorf("datagram too short: %d bytes", len(datagram))
 	}
 
-	plain, err := aead.Open(nil, datagram[:NonceLen], datagram[NonceLen:], nil)
+	plain, err := c.aead.Open(nil, datagram[:NonceLen], datagram[NonceLen:], nil)
 	if err != nil {
 		return "", nil, fmt.Errorf("decrypt: authentication failed")
 	}
@@ -125,4 +131,22 @@ func Open(key, datagram []byte) (target string, payload []byte, err error) {
 	}
 
 	return target, plain[off:end], nil
+}
+
+// Seal encrypts payload using a one-shot key. Use Cipher.Seal for hot paths.
+func Seal(key []byte, target string, payload []byte) ([]byte, error) {
+	c, err := NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return c.Seal(target, payload)
+}
+
+// Open decrypts a datagram using a one-shot key. Use Cipher.Open for hot paths.
+func Open(key, datagram []byte) (target string, payload []byte, err error) {
+	c, err := NewCipher(key)
+	if err != nil {
+		return "", nil, err
+	}
+	return c.Open(datagram)
 }

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-		"net"
-		"sync"
+	"net"
+	"sync"
 	"time"
 
 	"github.com/ip75/whitenoise/internal/routing"
@@ -152,7 +152,8 @@ func (c *UDPClient) handleUDPAssociate(ctx context.Context, tcp net.Conn, timeou
 				return
 			}
 			// Packets from the server come encrypted; from the SOCKS5 client
-			// they come in SOCKS5 UDP format.  Distinguish by source address.
+			// they come in SOCKS5 UDP format. Direct-target replies come plain.
+			// Distinguish by source address.
 			if from.String() == serverAddr.String() {
 				_, payload, err := udpframe.Open(c.cfg.Key, buf[:n])
 				if err != nil {
@@ -165,9 +166,19 @@ func (c *UDPClient) handleUDPAssociate(ctx context.Context, tcp net.Conn, timeou
 				if ca == nil {
 					continue
 				}
-				// Wrap in SOCKS5 UDP header before sending to client.
 				wrapped := socks5UDPWrap(payload)
 				_, _ = relay.WriteToUDP(wrapped, ca)
+			} else {
+				// Reply from a direct target — wrap in SOCKS5 UDP and forward to client.
+				clientMu.Lock()
+				ca := clientAddr
+				clientMu.Unlock()
+				if ca == nil {
+					continue
+				}
+				wrapped := socks5UDPWrap(buf[:n])
+				_, _ = relay.WriteToUDP(wrapped, ca)
+				slog.Debug("udp direct reply", "from", from)
 			}
 		}
 	}()
@@ -206,9 +217,20 @@ func (c *UDPClient) handleUDPAssociate(ctx context.Context, tcp net.Conn, timeou
 				}
 				switch out {
 				case routing.Block:
+					slog.Debug("udp block", "target", target)
 					continue
 				case routing.Direct:
-					slog.Debug("udp direct not implemented, using proxy", "target", target)
+					targetAddr, rerr := net.ResolveUDPAddr("udp", target)
+					if rerr != nil {
+						slog.Warn("udp direct resolve", "target", target, "err", rerr)
+						continue
+					}
+					_ = relay.SetWriteDeadline(time.Now().Add(timeout))
+					if _, werr := relay.WriteToUDP(socks5UDPWrap(payload), targetAddr); werr != nil {
+						slog.Warn("udp direct write", "target", target, "err", werr)
+					}
+					slog.Debug("udp direct", "target", target)
+					continue
 				}
 			}
 		}

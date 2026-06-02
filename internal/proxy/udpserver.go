@@ -12,25 +12,31 @@ import (
 )
 
 const (
-	udpBufSize  = udpframe.MaxPayload + udpframe.Overhead + 256
-	sessionTTL  = 5 * time.Minute
+	udpBufSize = udpframe.MaxPayload + udpframe.Overhead + 256
+	sessionTTL = 5 * time.Minute
 )
 
 // udpSession tracks the outbound UDP connection for one client address.
 type udpSession struct {
-	conn      *net.UDPConn
+	conn       *net.UDPConn
 	clientAddr *net.UDPAddr
-	lastSeen  time.Time
-	mu        sync.Mutex
+	cipher     *udpframe.Cipher // created once, reused for all datagrams
+	lastSeen   time.Time
+	mu         sync.Mutex
 }
 
 // UDPServer listens for encrypted UDP datagrams and proxies them to targets.
 type UDPServer struct {
-	cfg ServerConfig
+	cfg    ServerConfig
+	cipher *udpframe.Cipher // shared read-only cipher for decryption
 }
 
-func NewUDPServer(cfg ServerConfig) *UDPServer {
-	return &UDPServer{cfg: cfg}
+func NewUDPServer(cfg ServerConfig) (*UDPServer, error) {
+	c, err := udpframe.NewCipher(cfg.Key)
+	if err != nil {
+		return nil, err
+	}
+	return &UDPServer{cfg: cfg, cipher: c}, nil
 }
 
 // Run starts the UDP server and blocks until ctx is cancelled.
@@ -81,7 +87,8 @@ func (s *UDPServer) handleDatagram(
 	datagram []byte,
 	sessions *sync.Map,
 ) {
-	target, payload, err := udpframe.Open(s.cfg.Key, datagram)
+	// Reuse the server-level cipher — XChaCha20-Poly1305 Open is stateless.
+	target, payload, err := s.cipher.Open(datagram)
 	if err != nil {
 		slog.Debug("udp open", "client", clientAddr, "err", err)
 		return
@@ -98,7 +105,7 @@ func (s *UDPServer) handleDatagram(
 	sess.mu.Lock()
 	sess.lastSeen = time.Now()
 
-	// Lazy-create the outbound socket.
+	// Lazy-create the outbound socket and per-session cipher.
 	if sess.conn == nil {
 		targetAddr, err := net.ResolveUDPAddr("udp", target)
 		if err != nil {
@@ -112,11 +119,19 @@ func (s *UDPServer) handleDatagram(
 			slog.Warn("udp dial target", "target", target, "err", err)
 			return
 		}
+		// Each session gets its own cipher instance for pumpReplies goroutine.
+		sc, err := udpframe.NewCipher(s.cfg.Key)
+		if err != nil {
+			sess.mu.Unlock()
+			slog.Warn("udp session cipher", "err", err)
+			return
+		}
 		sess.conn = uc
+		sess.cipher = sc
 		slog.Info("udp session opened", "client", clientAddr, "target", target)
 
 		// Start reply pump for this session.
-		go s.pumpReplies(srv, sess, s.cfg.Key)
+		go s.pumpReplies(srv, sess)
 	}
 	outConn := sess.conn
 	sess.mu.Unlock()
@@ -129,7 +144,7 @@ func (s *UDPServer) handleDatagram(
 }
 
 // pumpReplies reads datagrams from the target and sends them back encrypted.
-func (s *UDPServer) pumpReplies(srv *net.UDPConn, sess *udpSession, key []byte) {
+func (s *UDPServer) pumpReplies(srv *net.UDPConn, sess *udpSession) {
 	buf := make([]byte, udpBufSize)
 	timeout := time.Duration(s.cfg.TimeoutSeconds) * time.Second
 
@@ -141,7 +156,8 @@ func (s *UDPServer) pumpReplies(srv *net.UDPConn, sess *udpSession, key []byte) 
 			return
 		}
 
-		enc, err := udpframe.Seal(key, "", buf[:n]) // empty target = reply
+		// Use the per-session cipher — created once, reused here.
+		enc, err := sess.cipher.Seal("", buf[:n]) // empty target = reply
 		if err != nil {
 			slog.Warn("udp seal reply", "err", err)
 			continue

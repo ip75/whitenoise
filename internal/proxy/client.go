@@ -2,8 +2,8 @@ package proxy
 
 import (
 	"bufio"
-	"context"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -77,9 +77,18 @@ func (c *Client) handleConn(ctx context.Context, local net.Conn) {
 
 // serveSocks5Conn performs SOCKS5 negotiation then forwards the CONNECT.
 func (c *Client) serveSocks5Conn(ctx context.Context, local net.Conn, timeout time.Duration) {
-	target, err := negotiate(local)
+	if err := socks5AuthHandshake(local); err != nil {
+		slog.Debug("socks5 handshake", "err", err)
+		return
+	}
+	cmd, target, err := socks5ReadCommand(local)
 	if err != nil {
-		slog.Debug("socks5 negotiate", "err", err)
+		slog.Debug("socks5 command", "err", err)
+		return
+	}
+	if cmd != socks5CmdConnect {
+		replyErr(local, 0x07) // command not supported
+		slog.Debug("socks5 unsupported command", "cmd", cmd)
 		return
 	}
 	c.ForwardSocks5Target(ctx, local, target, timeout)

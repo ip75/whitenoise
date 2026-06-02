@@ -56,3 +56,8 @@ genkey: build
 
 clean:
 	rm -rf "$(BIN_DIR)"
+
+# see https://github.com/runetfreedom/russia-v2ray-rules-dat for details
+updategeo:
+    curl -X GET -L https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geoip.dat --output geoip.dat
+    curl -X GET -L https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geosite.dat --output geosite.dat

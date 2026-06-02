@@ -1,12 +1,12 @@
 {
   "serverListen": "0.0.0.0:8443",
-  "clientListen": "127.0.0.1:1080",
+  "clientListen": "127.0.0.1:10800",
   "serverAddr": "127.0.0.1:8443",
   "transport": "tcp",
   "timeout": 30,
   "bufferSize": 32768,
   "verbose": true,
-  "pskKey": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "pskKey": "db84daf35f34db8f79202eff272b63940a3dffd152dbf4b9c3e621017c516321",
   "routing": {
     "geoipFile": "geoip.dat",
     "geositeFile": "geosite.dat",
@@ -15,7 +15,7 @@
     "rules": [
       {
         "ip": ["::1/128", "::/0", "10.108.0.0/16"],
-        "outbound": "block"
+        "outbound": "direct"
       },
       {
         "ip": ["geoip:private"],

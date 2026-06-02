@@ -17,26 +17,23 @@ import (
 type clientCmd struct {
 	Config string `name:"config" short:"c" optional:"" type:"path" help:"JSON config (addresses, pskKey, routing)."`
 
-	Listen    string `name:"listen" short:"l" optional:"" help:"Local SOCKS5 listen address (default 127.0.0.1:1080)."`
+	Listen    string `name:"listen" short:"l" optional:"" help:"Local SOCKS5 listen address."`
 	Server    string `arg:"" optional:"" help:"Remote proxy server (host:port); optional if set in config file."`
 	Key       string `arg:"" optional:"" help:"PSK as 64 hex chars; optional if set in config file."`
-	Transport string `short:"T" default:"tcp" enum:"tcp,udp" help:"Transport protocol: tcp or udp."`
-	Timeout   int    `short:"t" default:"30"  help:"Read/write timeout per operation, seconds."`
+	Transport string `short:"T" optional:"" enum:"tcp,udp," help:"Transport protocol: tcp or udp."`
+	Timeout   int    `short:"t" default:"0" help:"Read/write timeout per operation, seconds (0 = use config or default 30)."`
 	Verbose   bool   `short:"v" help:"Enable debug logging."`
 }
 
 func (c *clientCmd) Run() error {
+	// Defaults
 	listen := "127.0.0.1:1080"
-	if strings.TrimSpace(c.Listen) != "" {
-		listen = c.Listen
-	}
-
-	server := strings.TrimSpace(c.Server)
-	keyHex := strings.TrimSpace(c.Key)
-	transport := c.Transport
-	timeout := c.Timeout
+	transport := "tcp"
+	timeout := 30
 	bufferSize := 0
 	verbose := c.Verbose
+	server := strings.TrimSpace(c.Server)
+	keyHex := strings.TrimSpace(c.Key)
 	var routeCfg *routing.Config
 
 	if c.Config != "" {
@@ -45,9 +42,10 @@ func (c *clientCmd) Run() error {
 			return fmt.Errorf("config: %w", err)
 		}
 
+		// Apply config as base — CLI flags override below
 		listen = f.ClientListenOrDefault()
-		if f.ServerAddrOrDefault() != "" {
-			server = f.ServerAddrOrDefault()
+		if f.ServerAddr != "" {
+			server = f.ServerAddr
 		}
 		if f.PskKey != "" {
 			keyHex = f.PskKey
@@ -63,16 +61,23 @@ func (c *clientCmd) Run() error {
 			verbose = true
 		}
 		routeCfg = f.Routing
+	}
 
-		if strings.TrimSpace(c.Listen) != "" {
-			listen = c.Listen
-		}
-		if strings.TrimSpace(c.Server) != "" {
-			server = c.Server
-		}
-		if strings.TrimSpace(c.Key) != "" {
-			keyHex = c.Key
-		}
+	// CLI overrides config — only when explicitly provided
+	if strings.TrimSpace(c.Listen) != "" {
+		listen = c.Listen
+	}
+	if strings.TrimSpace(c.Server) != "" {
+		server = c.Server
+	}
+	if strings.TrimSpace(c.Key) != "" {
+		keyHex = c.Key
+	}
+	if c.Transport != "" {
+		transport = c.Transport
+	}
+	if c.Timeout > 0 {
+		timeout = c.Timeout
 	}
 
 	if keyHex == "" {
